@@ -1,31 +1,54 @@
 using System;
 using System.Drawing;
 using System.IO;
-using System.Reflection;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace DigitalClock
 {
     public class TrayIconManager : IDisposable
     {
-        private readonly MainWindow _mainWindow;
+        private readonly InstanceCoordinator _coordinator;
         private readonly NotifyIcon _notifyIcon;
+        private readonly ContextMenuStrip _menu;
+        private readonly Font _regularMenuFont;
+        private readonly Font _boldMenuFont;
+        private string _latestTimeText = string.Empty;
 
-        private readonly ToolStripMenuItem _headerItem;
-        private readonly ToolStripMenuItem _alwaysOnTopItem;
-        private readonly ToolStripMenuItem _lockPositionItem;
-        private readonly ToolStripMenuItem _clickThroughItem;
-        private readonly ToolStripMenuItem _startWithWindowsItem;
-
-        private readonly ToolStripMenuItem _format12HourItem;
-        private readonly ToolStripMenuItem _format24HourItem;
-        private readonly ToolStripMenuItem _showSecondsItem;
-
-        public TrayIconManager(MainWindow mainWindow)
+        public TrayIconManager(InstanceCoordinator coordinator)
         {
-            _mainWindow = mainWindow;
+            _coordinator = coordinator;
+            var baseFont = SystemFonts.MenuFont ?? new Font("Segoe UI", 9f);
+            _regularMenuFont = new Font(baseFont, FontStyle.Regular);
+            _boldMenuFont = new Font(baseFont, FontStyle.Bold);
 
-            Icon? appIcon = null;
+            Icon? appIcon = LoadTrayIcon();
+
+            _notifyIcon = new NotifyIcon
+            {
+                Icon = appIcon,
+                Text = "Digital Clock",
+                Visible = SettingsManager.Current.ShowTrayIcon
+            };
+
+            _menu = new ContextMenuStrip();
+            _menu.Opening += (_, _) => RebuildContextMenu();
+            RebuildContextMenu();
+
+            _notifyIcon.ContextMenuStrip = _menu;
+
+            _notifyIcon.DoubleClick += (_, _) => _coordinator.ShowAllOpenInstances();
+            _notifyIcon.Click += (_, e) =>
+            {
+                if (e is MouseEventArgs me && me.Button == MouseButtons.Left)
+                {
+                    _coordinator.ShowAllOpenInstances();
+                }
+            };
+        }
+
+        private static Icon LoadTrayIcon()
+        {
             try
             {
                 var iconUri = new Uri("pack://application:,,,/accessories-clock.ico");
@@ -33,195 +56,206 @@ namespace DigitalClock
                 if (streamInfo != null)
                 {
                     using var stream = streamInfo.Stream;
-                    appIcon = new Icon(stream);
+                    return new Icon(stream);
                 }
             }
             catch { }
 
-            if (appIcon == null)
-            {
-                try
-                {
-                    string directIco = Path.Combine(AppContext.BaseDirectory, "accessories-clock.ico");
-                    if (File.Exists(directIco))
-                    {
-                        appIcon = new Icon(directIco);
-                    }
-                }
-                catch { }
-            }
-
-            if (appIcon == null)
-            {
-                try
-                {
-                    string? exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "DigitalClock.exe");
-                    if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
-                    {
-                        appIcon = Icon.ExtractAssociatedIcon(exePath);
-                    }
-                }
-                catch { }
-            }
-
-            appIcon ??= SystemIcons.Application;
-
-            _notifyIcon = new NotifyIcon
-            {
-                Icon = appIcon,
-                Text = "Digital Clock",
-                Visible = SettingsManager.Current.Settings.Behavior.ShowTrayIcon
-            };
-
-            // Build Context Menu
-            var menu = new ContextMenuStrip();
-
-            _headerItem = new ToolStripMenuItem("Digital Clock")
-            {
-                Font = new Font(System.Drawing.SystemFonts.MenuFont ?? new Font("Segoe UI", 9f), System.Drawing.FontStyle.Bold)
-            };
-            _headerItem.Click += (sender, e) => _mainWindow.ToggleVisibility();
-            menu.Items.Add(_headerItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-
-            var settingsItem = new ToolStripMenuItem("⚙ Settings...", null, (sender, e) => _mainWindow.OpenSettings());
-            menu.Items.Add(settingsItem);
-
-            var toggleVisibilityItem = new ToolStripMenuItem("👁 Show / Hide Clock", null, (sender, e) => _mainWindow.ToggleVisibility());
-            menu.Items.Add(toggleVisibilityItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-
-            // Quick Toggles
-            _alwaysOnTopItem = new ToolStripMenuItem("📌 Always on Top", null, (sender, e) =>
-            {
-                var settings = SettingsManager.Current.Settings;
-                settings.Behavior.AlwaysOnTop = !settings.Behavior.AlwaysOnTop;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            menu.Items.Add(_alwaysOnTopItem);
-
-            _lockPositionItem = new ToolStripMenuItem("🔒 Lock Position", null, (sender, e) =>
-            {
-                var settings = _mainWindow.EffectiveSettings;
-                settings.Behavior.LockPosition = !settings.Behavior.LockPosition;
-                SettingsManager.Current.Settings.Behavior.LockPosition = settings.Behavior.LockPosition;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            menu.Items.Add(_lockPositionItem);
-
-            _clickThroughItem = new ToolStripMenuItem("👻 Click-Through Mode", null, (sender, e) =>
-            {
-                var settings = _mainWindow.EffectiveSettings;
-                settings.Behavior.ClickThrough = !settings.Behavior.ClickThrough;
-                SettingsManager.Current.Settings.Behavior.ClickThrough = settings.Behavior.ClickThrough;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            menu.Items.Add(_clickThroughItem);
-
-            // Time Format Submenu
-            var formatMenu = new ToolStripMenuItem("⏱ Time Format");
-            _format12HourItem = new ToolStripMenuItem("12-Hour Format (AM/PM)", null, (sender, e) =>
-            {
-                var settings = SettingsManager.Current.Settings;
-                settings.General.Is24HourFormat = false;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            _format24HourItem = new ToolStripMenuItem("24-Hour Format", null, (sender, e) =>
-            {
-                var settings = SettingsManager.Current.Settings;
-                settings.General.Is24HourFormat = true;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            _showSecondsItem = new ToolStripMenuItem("Show Seconds", null, (sender, e) =>
-            {
-                var settings = SettingsManager.Current.Settings;
-                settings.General.ShowSeconds = !settings.General.ShowSeconds;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-
-            formatMenu.DropDownItems.Add(_format12HourItem);
-            formatMenu.DropDownItems.Add(_format24HourItem);
-            formatMenu.DropDownItems.Add(new ToolStripSeparator());
-            formatMenu.DropDownItems.Add(_showSecondsItem);
-            menu.Items.Add(formatMenu);
-
-            // Position & Monitor Submenu
-            var posMenu = new ToolStripMenuItem("🖥 Position & Snap");
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("🎯 Snap to Primary Screen", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.Center, System.Windows.Forms.Screen.PrimaryScreen)));
-            posMenu.DropDownItems.Add(new ToolStripSeparator());
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("↺ Reset Size to Screen Border", null, (sender, e) => _mainWindow.ResetSizeToScreenDefault()));
-            posMenu.DropDownItems.Add(new ToolStripSeparator());
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("✛ Center Screen", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.Center)));
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("↗ Snap Top-Right", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.TopRight)));
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("↘ Snap Bottom-Right", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.BottomRight)));
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("↖ Snap Top-Left", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.TopLeft)));
-            posMenu.DropDownItems.Add(new ToolStripMenuItem("↙ Snap Bottom-Left", null, (sender, e) => _mainWindow.SnapTo(SnapPosition.BottomLeft)));
-            menu.Items.Add(posMenu);
-
-            _startWithWindowsItem = new ToolStripMenuItem("🚀 Start with Windows", null, (sender, e) =>
-            {
-                var settings = SettingsManager.Current.Settings;
-                settings.Behavior.StartWithWindows = !settings.Behavior.StartWithWindows;
-                SettingsManager.Current.Save();
-                _mainWindow.ApplySettings(settings);
-            });
-            menu.Items.Add(_startWithWindowsItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-
-            var exitItem = new ToolStripMenuItem("❌ Exit DigitalClock", null, (sender, e) => _mainWindow.ExitApp());
-            menu.Items.Add(exitItem);
-
-            _notifyIcon.ContextMenuStrip = menu;
-
-            // Single / Double click
-            _notifyIcon.DoubleClick += (sender, e) => _mainWindow.ToggleVisibility();
-            _notifyIcon.Click += (sender, e) =>
-            {
-                if (e is MouseEventArgs me && me.Button == MouseButtons.Left)
-                {
-                    _mainWindow.ToggleVisibility();
-                }
-            };
-
-            UpdateMenuItems(SettingsManager.Current.Settings);
-        }
-
-        public void UpdateMenuItems(AppSettings settings)
-        {
-            _notifyIcon.Visible = settings.Behavior.ShowTrayIcon;
-            _alwaysOnTopItem.Checked = settings.Behavior.AlwaysOnTop;
-            _lockPositionItem.Checked = settings.Behavior.LockPosition;
-            _clickThroughItem.Checked = settings.Behavior.ClickThrough;
-            _startWithWindowsItem.Checked = settings.Behavior.StartWithWindows;
-
-            _format12HourItem.Checked = !settings.General.Is24HourFormat;
-            _format24HourItem.Checked = settings.General.Is24HourFormat;
-            _showSecondsItem.Checked = settings.General.ShowSeconds;
-        }
-
-        public void RecreateTrayIcon()
-        {
             try
             {
-                _notifyIcon.Visible = false;
-                _notifyIcon.Visible = SettingsManager.Current.Settings.Behavior.ShowTrayIcon;
+                string directIco = Path.Combine(AppContext.BaseDirectory, "accessories-clock.ico");
+                if (File.Exists(directIco))
+                {
+                    return new Icon(directIco);
+                }
             }
             catch { }
+
+            try
+            {
+                string? exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "DigitalClock.exe");
+                if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+                {
+                    var extracted = Icon.ExtractAssociatedIcon(exePath);
+                    if (extracted != null) return extracted;
+                }
+            }
+            catch { }
+
+            return SystemIcons.Application;
         }
 
-        public void UpdateTimeText(string timeText)
+        private void RebuildContextMenu()
         {
-            _headerItem.Text = $"🕒 {timeText}";
-            string tip = $"Digital Clock - {timeText}";
+            _menu.Items.Clear();
+
+            string headerLabel = string.IsNullOrEmpty(_latestTimeText)
+                ? "🕒 Digital Clock"
+                : $"🕒 Digital Clock  ({_latestTimeText})";
+
+            var headerItem = new ToolStripMenuItem(headerLabel)
+            {
+                Font = _boldMenuFont
+            };
+            headerItem.Click += (_, _) => _coordinator.ShowAllOpenInstances();
+            _menu.Items.Add(headerItem);
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            var newInstanceItem = new ToolStripMenuItem("➕ New Clock Instance", null, (_, _) => _coordinator.CreateAndOpenNewInstance());
+            _menu.Items.Add(newInstanceItem);
+
+            var duplicateSource = SettingsManager.Current.Instances.FirstOrDefault(i => _coordinator.OpenWindows.ContainsKey(i.Id))
+                                  ?? SettingsManager.Current.DefaultInstance;
+            var duplicateItem = new ToolStripMenuItem($"📋 Duplicate \"{duplicateSource.Name}\"", null, (_, _) => _coordinator.DuplicateAndOpenInstance(duplicateSource.Id));
+            _menu.Items.Add(duplicateItem);
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            var instances = SettingsManager.Current.Instances;
+            bool canDelete = instances.Count > 1;
+
+            foreach (var inst in instances)
+            {
+                bool isOpen = _coordinator.OpenWindows.TryGetValue(inst.Id, out var openWin) && openWin.IsVisible;
+                string statusPrefix = isOpen ? "●" : "○";
+                var instanceMenu = new ToolStripMenuItem($"{statusPrefix} {inst.Name}");
+                if (isOpen)
+                {
+                    instanceMenu.Font = _boldMenuFont;
+                    instanceMenu.DropDown.Font = _regularMenuFont;
+                }
+
+                string instId = inst.Id;
+
+                var showHideItem = new ToolStripMenuItem(
+                    isOpen ? "🙈 Hide / Close Clock" : "👁 Show Clock",
+                    null,
+                    (_, _) => _coordinator.ToggleInstance(instId));
+                instanceMenu.DropDownItems.Add(showHideItem);
+
+                var settingsItem = new ToolStripMenuItem(
+                    "⚙ Settings...",
+                    null,
+                    (_, _) => _coordinator.OpenSettingsForInstance(instId));
+                instanceMenu.DropDownItems.Add(settingsItem);
+
+                var dupInstItem = new ToolStripMenuItem(
+                    "📋 Duplicate Instance",
+                    null,
+                    (_, _) => _coordinator.DuplicateAndOpenInstance(instId));
+                instanceMenu.DropDownItems.Add(dupInstItem);
+
+                instanceMenu.DropDownItems.Add(new ToolStripSeparator());
+
+                var alwaysOnTopItem = new ToolStripMenuItem("📌 Always on Top", null, (_, _) =>
+                    UpdateInstance(instId, t => t.Behavior.AlwaysOnTop = !t.Behavior.AlwaysOnTop))
+                {
+                    Checked = inst.Behavior.AlwaysOnTop
+                };
+                instanceMenu.DropDownItems.Add(alwaysOnTopItem);
+
+                var lockPosItem = new ToolStripMenuItem("🔒 Lock Position", null, (_, _) =>
+                    UpdateInstance(instId, t => t.Behavior.LockPosition = !t.Behavior.LockPosition))
+                {
+                    Checked = inst.Behavior.LockPosition
+                };
+                instanceMenu.DropDownItems.Add(lockPosItem);
+
+                var clickThroughItem = new ToolStripMenuItem("👻 Click-Through Mode", null, (_, _) =>
+                    UpdateInstance(instId, t => t.Behavior.ClickThrough = !t.Behavior.ClickThrough))
+                {
+                    Checked = inst.Behavior.ClickThrough
+                };
+                instanceMenu.DropDownItems.Add(clickThroughItem);
+
+                // Time Format Submenu
+                var formatMenu = new ToolStripMenuItem("⏱ Time Format");
+                formatMenu.DropDownItems.Add(new ToolStripMenuItem("12-Hour Format (AM/PM)", null, (_, _) =>
+                    UpdateInstance(instId, t => t.General.Is24HourFormat = false))
+                {
+                    Checked = !inst.General.Is24HourFormat
+                });
+
+                formatMenu.DropDownItems.Add(new ToolStripMenuItem("24-Hour Format", null, (_, _) =>
+                    UpdateInstance(instId, t => t.General.Is24HourFormat = true))
+                {
+                    Checked = inst.General.Is24HourFormat
+                });
+
+                formatMenu.DropDownItems.Add(new ToolStripSeparator());
+                formatMenu.DropDownItems.Add(new ToolStripMenuItem("Show Seconds", null, (_, _) =>
+                    UpdateInstance(instId, t => t.General.ShowSeconds = !t.General.ShowSeconds))
+                {
+                    Checked = inst.General.ShowSeconds
+                });
+                instanceMenu.DropDownItems.Add(formatMenu);
+
+                // Position & Snap Submenu
+                var posMenu = new ToolStripMenuItem("🖥 Position & Snap");
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("🎯 Snap to Primary Screen", null, (_, _) =>
+                    _coordinator.OpenInstance(instId).SnapTo(SnapPosition.Center, Screen.PrimaryScreen)));
+                posMenu.DropDownItems.Add(new ToolStripSeparator());
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("↺ Reset Size to Screen Border", null, (_, _) =>
+                    _coordinator.OpenInstance(instId).ResetSizeToScreenDefault()));
+                posMenu.DropDownItems.Add(new ToolStripSeparator());
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("✛ Center Screen", null, (_, _) => _coordinator.OpenInstance(instId).SnapTo(SnapPosition.Center)));
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("↗ Snap Top-Right", null, (_, _) => _coordinator.OpenInstance(instId).SnapTo(SnapPosition.TopRight)));
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("↘ Snap Bottom-Right", null, (_, _) => _coordinator.OpenInstance(instId).SnapTo(SnapPosition.BottomRight)));
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("↖ Snap Top-Left", null, (_, _) => _coordinator.OpenInstance(instId).SnapTo(SnapPosition.TopLeft)));
+                posMenu.DropDownItems.Add(new ToolStripMenuItem("↙ Snap Bottom-Left", null, (_, _) => _coordinator.OpenInstance(instId).SnapTo(SnapPosition.BottomLeft)));
+                instanceMenu.DropDownItems.Add(posMenu);
+
+                var startWithWindowsItem = new ToolStripMenuItem("🚀 Start with Windows", null, (_, _) =>
+                    UpdateInstance(instId, t => t.Behavior.StartWithWindows = !t.Behavior.StartWithWindows))
+                {
+                    Checked = inst.Behavior.StartWithWindows
+                };
+                instanceMenu.DropDownItems.Add(startWithWindowsItem);
+
+                instanceMenu.DropDownItems.Add(new ToolStripSeparator());
+
+                var deleteItem = new ToolStripMenuItem("🗑 Delete Instance", null, (_, _) => _coordinator.DeleteInstance(instId))
+                {
+                    Enabled = canDelete
+                };
+                instanceMenu.DropDownItems.Add(deleteItem);
+
+                _menu.Items.Add(instanceMenu);
+            }
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            var exitItem = new ToolStripMenuItem("❌ Exit DigitalClock", null, (_, _) => _coordinator.ExitAll());
+            _menu.Items.Add(exitItem);
+        }
+
+        private void UpdateInstance(string instId, Action<AppSettings> mutate)
+        {
+            var target = SettingsManager.Current.FindInstance(instId);
+            if (target == null) return;
+            mutate(target);
+            SettingsManager.Current.Save();
+            if (_coordinator.OpenWindows.TryGetValue(instId, out var w))
+            {
+                w.ApplySettings(target);
+            }
+        }
+
+        public void RefreshState()
+        {
+            _notifyIcon.Visible = SettingsManager.Current.ShowTrayIcon;
+            if (_menu.Visible)
+            {
+                RebuildContextMenu();
+            }
+        }
+
+        public void UpdateTimeText(string timeText, int activeCount)
+        {
+            _latestTimeText = timeText;
+            string suffix = activeCount > 1 ? $" ({activeCount} clocks)" : string.Empty;
+            string tip = $"Digital Clock - {timeText}{suffix}";
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             if (_notifyIcon.Text != tip)
             {
@@ -229,19 +263,13 @@ namespace DigitalClock
             }
         }
 
-        public void ShowNotification(string title, string text)
-        {
-            try
-            {
-                _notifyIcon.ShowBalloonTip(3000, title, text, ToolTipIcon.Info);
-            }
-            catch { }
-        }
-
         public void Dispose()
         {
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
+            _menu.Dispose();
+            _regularMenuFont.Dispose();
+            _boldMenuFont.Dispose();
         }
     }
 }

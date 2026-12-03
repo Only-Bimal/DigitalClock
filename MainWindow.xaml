@@ -39,7 +39,12 @@
 			</MenuItem>
 			<MenuItem x:Name="MenuStartWithWindows" Header="🚀 Start with Windows" IsCheckable="True" Click="MenuStartWithWindows_Click"/>
 			<Separator />
-			<MenuItem Header="❌ Close DigitalClock" Click="MenuClose_Click"/>
+			<MenuItem Header="➕ New Clock Instance" Click="MenuNewInstance_Click"/>
+			<MenuItem Header="📋 Duplicate This Clock" Click="MenuDuplicateInstance_Click"/>
+			<MenuItem x:Name="MenuDeleteInstance" Header="🗑 Delete This Clock" Click="MenuDeleteInstance_Click"/>
+			<Separator />
+			<MenuItem Header="🙈 Close This Clock" Click="MenuClose_Click"/>
+			<MenuItem Header="❌ Exit All Clocks" Click="MenuExitAll_Click"/>
 		</ContextMenu>
 	</Window.ContextMenu>
 

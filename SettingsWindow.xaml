@@ -5,7 +5,7 @@
 		xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 		xmlns:local="clr-namespace:DigitalClock"
 		mc:Ignorable="d"
-		Title="Digital Clock Settings" Height="590" Width="900"
+		Title="Digital Clock Settings" Height="660" Width="900"
 		WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
 		Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"
 		Foreground="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"
@@ -125,7 +125,20 @@
 				<TabItem Header="General">
 					<StackPanel>
 						<TextBlock Text="General Settings" FontSize="14" FontWeight="Bold" Margin="0,0,0,2"/>
-						<TextBlock Text="Configure time format, seconds, colon animation, and date display." FontSize="12" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" Margin="0,0,0,4"/>
+						<TextBlock Text="Configure instance name, time format, seconds, colon animation, and date display." FontSize="12" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" Margin="0,0,0,4"/>
+
+						<GroupBox Header="Clock Instance">
+							<Grid Margin="2">
+								<Grid.ColumnDefinitions>
+									<ColumnDefinition Width="Auto"/>
+									<ColumnDefinition Width="220"/>
+									<ColumnDefinition Width="*"/>
+								</Grid.ColumnDefinitions>
+								<TextBlock Grid.Column="0" Text="Instance Name:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+								<TextBox Grid.Column="1" x:Name="TxtInstanceName" Height="26" VerticalContentAlignment="Center" TextChanged="TxtInstanceName_TextChanged"/>
+								<TextBlock Grid.Column="2" x:Name="TxtInstanceId" Text="ID: default" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+							</Grid>
+						</GroupBox>
 
 						<GroupBox Header="Time Display">
 							<StackPanel Margin="2">
@@ -234,7 +247,7 @@
 										<CheckBox x:Name="ChkStartWithWindows" Content="Start automatically with Windows" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
 										<CheckBox x:Name="ChkLockPosition" Content="Lock position (disable mouse dragging)" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
 										<CheckBox x:Name="ChkClickThrough" Content="Click-Through Mode (clicks pass to desktop)" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
-										<CheckBox x:Name="ChkShowTrayIcon" Content="Display notification area (tray) icon" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
+										<CheckBox x:Name="ChkShowTrayIcon" Content="Display tray icon (shared across all clocks)" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
 									</StackPanel>
 								</GroupBox>
 							</StackPanel>
@@ -273,6 +286,42 @@
 											<Button Content="↓ Bottom-Center" Style="{StaticResource ActionButton}" Width="108" Click="SnapBottomCenter_Click"/>
 											<Button Content="↘ Bottom-Right" Style="{StaticResource ActionButton}" Width="108" Click="SnapBottomRight_Click"/>
 										</WrapPanel>
+									</StackPanel>
+								</GroupBox>
+
+								<GroupBox Header="Global Keyboard Shortcuts">
+									<StackPanel Margin="4">
+										<Grid>
+											<Grid.RowDefinitions>
+												<RowDefinition Height="Auto"/>
+												<RowDefinition Height="Auto"/>
+											</Grid.RowDefinitions>
+											<Grid.ColumnDefinitions>
+												<ColumnDefinition Width="150"/>
+												<ColumnDefinition Width="Auto"/>
+												<ColumnDefinition Width="190"/>
+												<ColumnDefinition Width="Auto"/>
+												<ColumnDefinition Width="Auto"/>
+												<ColumnDefinition Width="*"/>
+											</Grid.ColumnDefinitions>
+
+											<TextBlock Grid.Row="0" Grid.Column="0" Text="Open Settings:" VerticalAlignment="Center" Margin="0,4"/>
+											<CheckBox Grid.Row="0" Grid.Column="1" x:Name="ChkOpenHotkeyWin" Content="Win" VerticalAlignment="Center" Margin="0,4,8,4" Checked="OnHotkeyWinChanged" Unchecked="OnHotkeyWinChanged"/>
+											<TextBox Grid.Row="0" Grid.Column="2" x:Name="TxtOpenHotkey" IsReadOnly="True" Height="26" VerticalContentAlignment="Center" Margin="0,2,6,2" Cursor="Hand"
+													 PreviewKeyDown="TxtOpenHotkey_PreviewKeyDown" GotFocus="TxtHotkey_GotFocus" LostFocus="TxtHotkey_LostFocus"/>
+											<Button Grid.Row="0" Grid.Column="3" Content="Default" Style="{StaticResource ActionButton}" Padding="8,2" Margin="2" Click="ResetOpenHotkey_Click"/>
+											<Button Grid.Row="0" Grid.Column="4" Content="Clear" Style="{StaticResource ActionButton}" Padding="8,2" Margin="2" Click="ClearOpenHotkey_Click"/>
+											<TextBlock Grid.Row="0" Grid.Column="5" x:Name="TxtOpenHotkeyStatus" VerticalAlignment="Center" Margin="6,0,0,0" FontSize="11"/>
+
+											<TextBlock Grid.Row="1" Grid.Column="0" Text="Toggle Click-Through:" VerticalAlignment="Center" Margin="0,4"/>
+											<CheckBox Grid.Row="1" Grid.Column="1" x:Name="ChkToggleHotkeyWin" Content="Win" VerticalAlignment="Center" Margin="0,4,8,4" Checked="OnHotkeyWinChanged" Unchecked="OnHotkeyWinChanged"/>
+											<TextBox Grid.Row="1" Grid.Column="2" x:Name="TxtToggleHotkey" IsReadOnly="True" Height="26" VerticalContentAlignment="Center" Margin="0,2,6,2" Cursor="Hand"
+													 PreviewKeyDown="TxtToggleHotkey_PreviewKeyDown" GotFocus="TxtHotkey_GotFocus" LostFocus="TxtHotkey_LostFocus"/>
+											<Button Grid.Row="1" Grid.Column="3" Content="Default" Style="{StaticResource ActionButton}" Padding="8,2" Margin="2" Click="ResetToggleHotkey_Click"/>
+											<Button Grid.Row="1" Grid.Column="4" Content="Clear" Style="{StaticResource ActionButton}" Padding="8,2" Margin="2" Click="ClearToggleHotkey_Click"/>
+											<TextBlock Grid.Row="1" Grid.Column="5" x:Name="TxtToggleHotkeyStatus" VerticalAlignment="Center" Margin="6,0,0,0" FontSize="11"/>
+										</Grid>
+										<TextBlock Text="Click a shortcut box and press a key combination (at least one modifier or F1–F24). Check Win if Windows intercepts the Win key during capture." Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0"/>
 									</StackPanel>
 								</GroupBox>
 
@@ -353,7 +402,7 @@
 								<DockPanel Margin="0,4,0,8">
 									<Image x:Name="ImgAboutIcon" Width="40" Height="40" Margin="0,0,12,0" VerticalAlignment="Center"/>
 									<StackPanel VerticalAlignment="Center">
-										<TextBlock x:Name="TxtAppTitle" Text="Digital Clock v2.7.1" FontWeight="Bold" FontSize="15"/>
+										<TextBlock x:Name="TxtAppTitle" Text="Digital Clock v2.8.0" FontWeight="Bold" FontSize="15"/>
 										<TextBlock Text="A lightweight, modern desktop clock built with .NET 10 &amp; WPF." Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}" Margin="0,2,0,0"/>
 									</StackPanel>
 								</DockPanel>

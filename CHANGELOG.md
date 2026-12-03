@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file.
 
 ## Releases
+### v2.8.0
+* **Multi-Instance Clocks (Single Process)**: Manage multiple independent clock windows inside a single `DigitalClock` process, each with its own name, appearance, format, placement, and `StartWithWindows` preference.
+* **Unified `settings.json` v2 Schema**: Stores all instances in an `Instances` array with a global `ShowTrayIcon` option, automatically migrating existing single-instance settings and legacy registry settings on first run.
+* **Single Tray Icon for All Instances**: Create, duplicate, show/hide, configure, snap, toggle startup, or delete any clock instance directly from one shared system tray icon.
+* **CLI & Single-Instance IPC**: Added Support for `--instance <id>`, `--new`, and `--startup` command line flags, forwarding commands to the running process over a scoped named pipe.
+
 ### v2.7.1
 * **Dedicated Reset & About Pages**: Separated "About & Reset" into two distinct tabs ("Reset" and "About") with dedicated controls and layout.
 * **Backup Settings**: Added a "Backup Settings..." option on the Reset page to export configuration to a JSON backup file.

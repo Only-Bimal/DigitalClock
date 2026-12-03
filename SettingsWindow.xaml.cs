@@ -1,28 +1,47 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace DigitalClock
 {
     public partial class SettingsWindow : Window
     {
+        private readonly AppSettings _instanceSettings;
         private readonly AppSettings _originalSettings;
         private readonly AppSettings _tempSettings;
+        private readonly bool _originalShowTrayIcon;
+        private bool _tempShowTrayIcon;
+        private readonly HotkeyBinding _originalOpenHotkey;
+        private readonly HotkeyBinding _originalToggleHotkey;
+        private HotkeyBinding _tempOpenHotkey;
+        private HotkeyBinding _tempToggleHotkey;
         private bool _isInitializing = true;
         private bool _hasSnappedWindow = false;
         private bool _isSaved = false;
         private readonly MainWindow _mainWindow;
+        private readonly InstanceCoordinator _coordinator;
 
-        public SettingsWindow(MainWindow mainWindow)
+        public SettingsWindow(MainWindow mainWindow, AppSettings instanceSettings, InstanceCoordinator coordinator)
         {
             _mainWindow = mainWindow;
-            _originalSettings = SettingsManager.Current.Settings.Clone();
-            _tempSettings = SettingsManager.Current.Settings.Clone();
+            _instanceSettings = instanceSettings;
+            _coordinator = coordinator;
+            _originalSettings = instanceSettings.Clone();
+            _tempSettings = instanceSettings.Clone();
+            _originalShowTrayIcon = SettingsManager.Current.ShowTrayIcon;
+            _tempShowTrayIcon = _originalShowTrayIcon;
+            _originalOpenHotkey = SettingsManager.Current.Config.OpenSettingsHotkey.Clone();
+            _originalToggleHotkey = SettingsManager.Current.Config.ToggleClickThroughHotkey.Clone();
+            _tempOpenHotkey = _originalOpenHotkey.Clone();
+            _tempToggleHotkey = _originalToggleHotkey.Clone();
 
             InitializeComponent();
+            Title = $"Digital Clock Settings — {instanceSettings.Name}";
             SettingsTabControl.SelectedIndex = 0;
             NavGeneral.IsChecked = true;
             PopulateControls();
@@ -31,6 +50,10 @@ namespace DigitalClock
 
         private void PopulateControls()
         {
+            // Instance Identity
+            TxtInstanceName.Text = _tempSettings.Name;
+            TxtInstanceId.Text = $"ID: {_tempSettings.Id}  (CLI: --instance {_tempSettings.Id})";
+
             // General
             Chk24Hour.IsChecked = _tempSettings.General.Is24HourFormat;
             ChkShowSeconds.IsChecked = _tempSettings.General.ShowSeconds;
@@ -114,8 +137,9 @@ namespace DigitalClock
             ChkStartWithWindows.IsChecked = _tempSettings.Behavior.StartWithWindows;
             ChkLockPosition.IsChecked = _tempSettings.Behavior.LockPosition;
             ChkClickThrough.IsChecked = _tempSettings.Behavior.ClickThrough;
-            ChkShowTrayIcon.IsChecked = _tempSettings.Behavior.ShowTrayIcon;
+            ChkShowTrayIcon.IsChecked = _tempShowTrayIcon;
             UpdateSavedSizeStatus();
+            RefreshHotkeyControls();
 
             // Reset & Storage
             TxtStorageMode.Text = SettingsManager.Current.IsPortableMode
@@ -133,7 +157,7 @@ namespace DigitalClock
                 ? (appVersion.Build > 0
                     ? $"Digital Clock v{appVersion.Major}.{appVersion.Minor}.{appVersion.Build}"
                     : $"Digital Clock v{appVersion.Major}.{appVersion.Minor}")
-                : "Digital Clock v2.7.1";
+                : "Digital Clock v2.8.0";
 
             // Application Icon
             LoadAppIcons();
@@ -275,9 +299,22 @@ namespace DigitalClock
             CmbDateFormat.SelectedIndex = 0;
         }
 
+        private void TxtInstanceName_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_isInitializing) return;
+            OnSettingChanged(sender, e);
+        }
+
         private void OnSettingChanged(object sender, RoutedEventArgs e)
         {
             if (_isInitializing) return;
+
+            string trimmedName = TxtInstanceName?.Text?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(trimmedName))
+            {
+                _tempSettings.Name = trimmedName;
+                Title = $"Digital Clock Settings — {_tempSettings.Name}";
+            }
 
             // Read values into _tempSettings
             _tempSettings.General.Is24HourFormat = Chk24Hour.IsChecked == true;
@@ -332,14 +369,50 @@ namespace DigitalClock
             _tempSettings.Appearance.EnableDropShadow = ChkDropShadow.IsChecked == true;
 
             // Behavior
+            if (sender == ChkShowTrayIcon && ChkShowTrayIcon.IsChecked != true)
+            {
+                bool anyClickThrough = ChkClickThrough.IsChecked == true ||
+                                       SettingsManager.Current.AnyInstanceHasClickThrough(_instanceSettings.Id);
+                if (anyClickThrough)
+                {
+                    _isInitializing = true;
+                    ChkShowTrayIcon.IsChecked = true;
+                    _isInitializing = false;
+                    _tempShowTrayIcon = true;
+
+                    MessageBox.Show(
+                        this,
+                        "The notification area (tray) icon cannot be disabled while Click-Through Mode is active on one or more clock instances.\n\nDisable Click-Through Mode first before hiding the tray icon.",
+                        "Tray Icon Required",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+            }
+            else if (sender == ChkClickThrough && ChkClickThrough.IsChecked == true && ChkShowTrayIcon.IsChecked != true)
+            {
+                _isInitializing = true;
+                ChkShowTrayIcon.IsChecked = true;
+                _isInitializing = false;
+                _tempShowTrayIcon = true;
+
+                MessageBox.Show(
+                    this,
+                    $"The notification area (tray) icon has been automatically enabled because Click-Through Mode requires a way to access settings.\n\nGlobal shortcuts are also available:\n• {_tempOpenHotkey.FormatDisplay()} — Open Settings\n• {_tempToggleHotkey.FormatDisplay()} — Toggle Click-Through",
+                    "Click-Through Mode",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+
             _tempSettings.Behavior.AlwaysOnTop = ChkAlwaysOnTop.IsChecked == true;
             _tempSettings.Behavior.StartWithWindows = ChkStartWithWindows.IsChecked == true;
             _tempSettings.Behavior.LockPosition = ChkLockPosition.IsChecked == true;
             _tempSettings.Behavior.ClickThrough = ChkClickThrough.IsChecked == true;
-            _tempSettings.Behavior.ShowTrayIcon = ChkShowTrayIcon.IsChecked == true;
+            _tempShowTrayIcon = ChkShowTrayIcon.IsChecked == true;
+            _tempSettings.Behavior.ShowTrayIcon = _tempShowTrayIcon;
 
             // Live Preview on MainWindow
-            SettingsManager.Current.NotifySettingsChanged();
+            SettingsManager.Current.NotifySettingsChanged(_tempSettings);
             if (_mainWindow != null && _mainWindow.IsLoaded)
             {
                 _mainWindow.ApplySettings(_tempSettings);
@@ -481,7 +554,7 @@ namespace DigitalClock
                     Title = "Backup Settings File",
                     Filter = "JSON Configuration File (*.json)|*.json|All Files (*.*)|*.*",
                     DefaultExt = ".json",
-                    FileName = $"DigitalClock-Settings-Backup-{DateTime.Now:yyyyMMdd-HHmmss}.json"
+                    FileName = $"DigitalClock-{SettingsManager.SanitizeId(_tempSettings.Name)}-Backup-{DateTime.Now:yyyyMMdd-HHmmss}.json"
                 };
 
                 if (sfd.ShowDialog(this) == true)
@@ -628,22 +701,22 @@ namespace DigitalClock
             }
         }
 
-        // Factory Reset: All Settings
+        // Factory Reset: Current Instance Settings
         private void ResetSettings_Click(object sender, RoutedEventArgs e)
         {
             var result = MessageBox.Show(
-                "Are you sure you want to restore all settings back to factory defaults?\nYour custom styles, formats, and positions will be reset.",
+                $"Are you sure you want to restore all settings for \"{_instanceSettings.Name}\" back to factory defaults?\nYour custom styles, formats, and positions for this clock will be reset.",
                 "Reset Settings",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
 
             if (result == MessageBoxResult.Yes)
             {
-                SettingsManager.Current.ResetToDefaults();
-                _tempSettings.General = SettingsManager.Current.Settings.General;
-                _tempSettings.Appearance = SettingsManager.Current.Settings.Appearance;
-                _tempSettings.Behavior = SettingsManager.Current.Settings.Behavior;
-                _tempSettings.Placement = SettingsManager.Current.Settings.Placement;
+                var resetClone = SettingsManager.Current.ResetInstanceToDefaults(_instanceSettings.Id).Clone();
+                _tempSettings.General = resetClone.General;
+                _tempSettings.Appearance = resetClone.Appearance;
+                _tempSettings.Behavior = resetClone.Behavior;
+                _tempSettings.Placement = resetClone.Placement;
 
                 _isInitializing = true;
                 PopulateControls();
@@ -651,9 +724,11 @@ namespace DigitalClock
 
                 if (_mainWindow != null && _mainWindow.IsLoaded)
                 {
-                    _mainWindow.ApplySettings(SettingsManager.Current.Settings);
+                    _mainWindow.ApplySettings(_instanceSettings);
                     _mainWindow.ResetSizeToScreenDefault();
                 }
+
+                _coordinator.RefreshTray();
             }
         }
 
@@ -676,6 +751,9 @@ namespace DigitalClock
         public bool HasUnsavedChanges()
         {
             if (_isSaved) return false;
+            if (_tempShowTrayIcon != _originalShowTrayIcon) return true;
+            if (!string.Equals(JsonSerializer.Serialize(_originalOpenHotkey), JsonSerializer.Serialize(_tempOpenHotkey), StringComparison.Ordinal)) return true;
+            if (!string.Equals(JsonSerializer.Serialize(_originalToggleHotkey), JsonSerializer.Serialize(_tempToggleHotkey), StringComparison.Ordinal)) return true;
 
             if (_hasSnappedWindow)
             {
@@ -765,18 +843,223 @@ namespace DigitalClock
             }
             catch { }
 
-            SettingsManager.Current.UpdateSettings(_tempSettings);
+            if (_tempSettings.Behavior.ClickThrough && !_tempShowTrayIcon)
+            {
+                _tempShowTrayIcon = true;
+                _tempSettings.Behavior.ShowTrayIcon = true;
+            }
+
+            if (_tempOpenHotkey.IsConfigured && _tempToggleHotkey.IsConfigured &&
+                string.Equals(_tempOpenHotkey.FormatDisplay(), _tempToggleHotkey.FormatDisplay(), StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(
+                    this,
+                    "Open Settings and Toggle Click-Through cannot use the exact same keyboard shortcut.",
+                    "Shortcut Conflict",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                _isSaved = false;
+                return;
+            }
+
+            SettingsManager.Current.UpdateInstanceSettings(
+                _instanceSettings.Id,
+                _tempSettings,
+                _tempShowTrayIcon,
+                _tempOpenHotkey,
+                _tempToggleHotkey);
+
+            var (openOk, toggleOk) = _coordinator.ReloadHotkeys();
+            var failed = new System.Collections.Generic.List<string>();
+            if (_tempOpenHotkey.IsConfigured && !openOk)
+            {
+                failed.Add($"Open Settings ({_tempOpenHotkey.FormatDisplay()})");
+            }
+            if (_tempToggleHotkey.IsConfigured && !toggleOk)
+            {
+                failed.Add($"Toggle Click-Through ({_tempToggleHotkey.FormatDisplay()})");
+            }
+            if (failed.Count > 0)
+            {
+                MessageBox.Show(
+                    this,
+                    "Settings were saved, but the following global shortcut(s) could not be registered because Windows or another application is already using them:\n\n• " +
+                    string.Join("\n• ", failed) +
+                    "\n\nPlease choose a different combination.",
+                    "Global Shortcut Unavailable",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
 
             try
             {
                 if (_mainWindow != null && _mainWindow.IsLoaded)
                 {
-                    _mainWindow.ApplySettings(_tempSettings);
+                    _mainWindow.ApplySettings(_instanceSettings);
                 }
             }
             catch { }
 
+            _coordinator.RefreshTray();
             Close();
+        }
+
+        private void RefreshHotkeyControls()
+        {
+            bool prevInit = _isInitializing;
+            _isInitializing = true;
+
+            ChkOpenHotkeyWin.IsChecked = _tempOpenHotkey.Win;
+            TxtOpenHotkey.Text = _tempOpenHotkey.FormatDisplay();
+
+            ChkToggleHotkeyWin.IsChecked = _tempToggleHotkey.Win;
+            TxtToggleHotkey.Text = _tempToggleHotkey.FormatDisplay();
+
+            _isInitializing = prevInit;
+
+            UpdateHotkeyStatusLabel(TxtOpenHotkeyStatus, _tempOpenHotkey, _originalOpenHotkey, _coordinator.OpenSettingsHotkeyRegistered);
+            UpdateHotkeyStatusLabel(TxtToggleHotkeyStatus, _tempToggleHotkey, _originalToggleHotkey, _coordinator.ToggleClickThroughHotkeyRegistered);
+        }
+
+        private static void UpdateHotkeyStatusLabel(TextBlock label, HotkeyBinding temp, HotkeyBinding original, bool currentlyRegistered)
+        {
+            if (!temp.IsConfigured)
+            {
+                label.Text = "Disabled";
+                label.Foreground = SystemColors.GrayTextBrush;
+                return;
+            }
+
+            if (string.Equals(JsonSerializer.Serialize(temp), JsonSerializer.Serialize(original), StringComparison.Ordinal))
+            {
+                label.Text = currentlyRegistered ? "✓ Active" : "⚠ Conflict";
+                label.Foreground = currentlyRegistered
+                    ? new SolidColorBrush(Color.FromRgb(0, 140, 60))
+                    : new SolidColorBrush(Color.FromRgb(200, 90, 0));
+            }
+            else
+            {
+                label.Text = "Pending save";
+                label.Foreground = new SolidColorBrush(Color.FromRgb(0, 120, 215));
+            }
+        }
+
+        private void TxtHotkey_GotFocus(object sender, RoutedEventArgs e)
+        {
+            if (sender is TextBox box)
+            {
+                box.Text = "Press shortcut keys...";
+            }
+        }
+
+        private void TxtHotkey_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (sender == TxtOpenHotkey)
+            {
+                TxtOpenHotkey.Text = _tempOpenHotkey.FormatDisplay();
+            }
+            else if (sender == TxtToggleHotkey)
+            {
+                TxtToggleHotkey.Text = _tempToggleHotkey.FormatDisplay();
+            }
+        }
+
+        private void TxtOpenHotkey_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            HandleHotkeyCapture(TxtOpenHotkey, ChkOpenHotkeyWin, _tempOpenHotkey, e);
+        }
+
+        private void TxtToggleHotkey_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            HandleHotkeyCapture(TxtToggleHotkey, ChkToggleHotkeyWin, _tempToggleHotkey, e);
+        }
+
+        private void HandleHotkeyCapture(TextBox box, CheckBox winCheck, HotkeyBinding target, KeyEventArgs e)
+        {
+            e.Handled = true;
+
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key == Key.LWin || key == Key.RWin ||
+                key == Key.LeftCtrl || key == Key.RightCtrl ||
+                key == Key.LeftAlt || key == Key.RightAlt ||
+                key == Key.LeftShift || key == Key.RightShift ||
+                key == Key.None)
+            {
+                return;
+            }
+
+            if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                box.Text = target.FormatDisplay();
+                Keyboard.ClearFocus();
+                return;
+            }
+
+            bool win = winCheck.IsChecked == true || Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin);
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+            bool isFunctionKey = key >= Key.F1 && key <= Key.F24;
+            if (!isFunctionKey && !win && !ctrl && !alt && !shift)
+            {
+                box.Text = "Include Win/Ctrl/Alt/Shift";
+                return;
+            }
+
+            if (KeyInterop.VirtualKeyFromKey(key) <= 0)
+            {
+                return;
+            }
+
+            target.Win = win;
+            target.Ctrl = ctrl;
+            target.Alt = alt;
+            target.Shift = shift;
+            target.Key = key.ToString();
+
+            RefreshHotkeyControls();
+            Keyboard.ClearFocus();
+        }
+
+        private void OnHotkeyWinChanged(object sender, RoutedEventArgs e)
+        {
+            if (_isInitializing) return;
+
+            if (sender == ChkOpenHotkeyWin && _tempOpenHotkey.IsConfigured)
+            {
+                _tempOpenHotkey.Win = ChkOpenHotkeyWin.IsChecked == true;
+            }
+            else if (sender == ChkToggleHotkeyWin && _tempToggleHotkey.IsConfigured)
+            {
+                _tempToggleHotkey.Win = ChkToggleHotkeyWin.IsChecked == true;
+            }
+
+            RefreshHotkeyControls();
+        }
+
+        private void ResetOpenHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            _tempOpenHotkey = HotkeyBinding.CreateDefaultOpenSettings();
+            RefreshHotkeyControls();
+        }
+
+        private void ClearOpenHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            _tempOpenHotkey = new HotkeyBinding();
+            RefreshHotkeyControls();
+        }
+
+        private void ResetToggleHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            _tempToggleHotkey = HotkeyBinding.CreateDefaultToggleClickThrough();
+            RefreshHotkeyControls();
+        }
+
+        private void ClearToggleHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            _tempToggleHotkey = new HotkeyBinding();
+            RefreshHotkeyControls();
         }
 
         private void Save_Click(object sender, RoutedEventArgs e)

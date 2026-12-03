@@ -12,10 +12,10 @@
     <RootNamespace>DigitalClock</RootNamespace>
     <AssemblyName>DigitalClock</AssemblyName>
     <StartupObject>DigitalClock.App</StartupObject>
-    <Version>2.7.1</Version>
-    <AssemblyVersion>2.7.1.0</AssemblyVersion>
-    <FileVersion>2.7.1.0</FileVersion>
-    <InformationalVersion>2.7.1</InformationalVersion>
+    <Version>2.8.0</Version>
+    <AssemblyVersion>2.8.0.0</AssemblyVersion>
+    <FileVersion>2.8.0.0</FileVersion>
+    <InformationalVersion>2.8.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Digital Clock</Product>
     <Title>Digital Clock</Title>
@@ -45,5 +45,12 @@
       <LastGenOutput>Settings.Designer.cs</LastGenOutput>
     </None>
   </ItemGroup>
+
+  <Target Name="CloseLockedOutputInstance" BeforeTargets="PrepareForBuild" Condition="'$(OS)' == 'Windows_NT'">
+    <PropertyGroup>
+      <_TargetExeFullPath>$([System.IO.Path]::GetFullPath('$(TargetDir)$(AssemblyName).exe'))</_TargetExeFullPath>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$target = [System.IO.Path]::GetFullPath('$(_TargetExeFullPath)'); Get-Process -Name '$(AssemblyName)' -ErrorAction SilentlyContinue | ForEach-Object { try { $p = $_.MainModule.FileName; if ($p -and ([System.IO.Path]::GetFullPath($p) -ieq $target)) { Write-Host ('Closing locked build target: ' + $p + ' (PID ' + $_.Id + ')'); Stop-Process -Id $_.Id -Force; $_.WaitForExit(5000) | Out-Null } } catch {} }&quot;" IgnoreExitCode="true" />
+  </Target>
 
 </Project>

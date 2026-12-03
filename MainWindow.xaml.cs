@@ -7,20 +7,27 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.IO;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace DigitalClock
 {
     public partial class MainWindow : Window
     {
         private readonly DispatcherTimer _timer = new();
-        private TrayIconManager? _trayIconManager;
+        private readonly AppSettings _instanceSettings;
+        private readonly InstanceCoordinator _coordinator;
         private bool _colonVisible = true;
         private Brush _cachedTextBrush = Brushes.Cyan;
         private Color _cachedColor = Colors.Cyan;
         private SettingsWindow? _activeSettingsWindow;
-        private AppSettings _effectiveSettings = SettingsManager.Current.Settings;
+        private AppSettings _effectiveSettings;
         public AppSettings EffectiveSettings => _effectiveSettings;
+        public AppSettings InstanceSettings => _instanceSettings;
         private string _currentScreenDeviceName = string.Empty;
+        private UserPreferenceChangedEventHandler? _userPrefHandler;
+        private bool _suppressSavePlacementOnClose;
+        private bool _isAppExiting;
+        private bool _closingViaCoordinator;
 
         private enum ResizeDirection
         {
@@ -45,12 +52,17 @@ namespace DigitalClock
         private bool _hasUserResized;
         private const double ResizeBorderThickness = 16.0;
 
-        public double? PlacementWidth => SettingsManager.Current.Settings.Placement.Width;
-        public double? PlacementHeight => SettingsManager.Current.Settings.Placement.Height;
+        public double? PlacementWidth => _instanceSettings.Placement.Width;
+        public double? PlacementHeight => _instanceSettings.Placement.Height;
 
-        public MainWindow()
+        public MainWindow(AppSettings instanceSettings, InstanceCoordinator coordinator)
         {
+            _instanceSettings = instanceSettings;
+            _coordinator = coordinator;
+            _effectiveSettings = instanceSettings;
+
             InitializeComponent();
+            Title = $"Digital Clock - {_instanceSettings.Name}";
 
             _timer.Interval = TimeSpan.FromMilliseconds(500);
             _timer.Tick += Timer_Tick;
@@ -58,9 +70,13 @@ namespace DigitalClock
 
             SizeChanged += MainWindow_SizeChanged;
             LocationChanged += MainWindow_LocationChanged;
+            WindowContextMenu.Opened += (_, _) =>
+            {
+                MenuDeleteInstance.IsEnabled = SettingsManager.Current.Instances.Count > 1;
+            };
 
             // Observe system glass color changes and desktop changes
-            SystemEvents_UserPreferenceChanged();
+            SubscribeUserPreferenceChanged();
         }
 
         private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -94,11 +110,11 @@ namespace DigitalClock
             }
         }
 
-        private void SystemEvents_UserPreferenceChanged()
+        private void SubscribeUserPreferenceChanged()
         {
-            Microsoft.Win32.SystemEvents.UserPreferenceChanged += (s, e) =>
+            _userPrefHandler = (s, e) =>
             {
-                Dispatcher.Invoke(() =>
+                Dispatcher.BeginInvoke(() =>
                 {
                     RefreshWindowBackdrop();
 
@@ -108,12 +124,13 @@ namespace DigitalClock
                         return;
                     }
 
-                    if (SettingsManager.Current.Settings.Appearance.ColorMode == ColorSelectionMode.WindowsAccent)
+                    if (_instanceSettings.Appearance.ColorMode == ColorSelectionMode.WindowsAccent)
                     {
-                        ApplySettings(SettingsManager.Current.Settings);
+                        ApplySettings(_instanceSettings);
                     }
                 });
             };
+            SystemEvents.UserPreferenceChanged += _userPrefHandler;
         }
 
         private const int WM_SETTINGCHANGE = 0x001A;
@@ -127,7 +144,7 @@ namespace DigitalClock
             {
                 Dispatcher.BeginInvoke(() =>
                 {
-                    _trayIconManager?.RecreateTrayIcon();
+                    _coordinator.RefreshTray();
                 });
             }
             else if (msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE)
@@ -145,10 +162,10 @@ namespace DigitalClock
             else if (msg == WM_EXITSIZEMOVE)
             {
                 _hasUserResized = true;
-                SettingsManager.Current.Settings.Placement.Left = Left;
-                SettingsManager.Current.Settings.Placement.Top = Top;
-                SettingsManager.Current.Settings.Placement.Width = ActualWidth;
-                SettingsManager.Current.Settings.Placement.Height = ActualHeight;
+                _instanceSettings.Placement.Left = Left;
+                _instanceSettings.Placement.Top = Top;
+                _instanceSettings.Placement.Width = ActualWidth;
+                _instanceSettings.Placement.Height = ActualHeight;
                 SettingsManager.Current.Save();
                 RefreshWindowBackdrop();
             }
@@ -160,9 +177,6 @@ namespace DigitalClock
             // Register TaskbarCreated message to survive Explorer restarts
             _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
 
-            // Initialize Tray Icon
-            _trayIconManager = new TrayIconManager(this);
-
             // Hook window messages for wallpaper/display changes
             var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
             source?.AddHook(WndProc);
@@ -171,7 +185,7 @@ namespace DigitalClock
             RestoreSavedPosition();
 
             // Apply configuration
-            ApplySettings(SettingsManager.Current.Settings);
+            ApplySettings(_instanceSettings);
 
             // Initial tick
             Timer_Tick(null, EventArgs.Empty);
@@ -227,12 +241,13 @@ namespace DigitalClock
             }
 
             // Update tray tooltip & header text
-            _trayIconManager?.UpdateTimeText(timeString);
+            _coordinator.UpdateTrayClockText(_instanceSettings.Id, timeString);
         }
 
         public void ApplySettings(AppSettings settings)
         {
             _effectiveSettings = settings;
+            Title = $"Digital Clock - {settings.Name}";
 
             // 1. Topmost
             Topmost = settings.Behavior.AlwaysOnTop;
@@ -317,10 +332,7 @@ namespace DigitalClock
             MenuClickThrough.IsChecked = settings.Behavior.ClickThrough;
             MenuStartWithWindows.IsChecked = settings.Behavior.StartWithWindows;
 
-            // 10. Update Tray Menu
-            _trayIconManager?.UpdateMenuItems(settings);
-
-            // 11. Immediate Live Refresh
+            // 10. Immediate Live Refresh
             UpdateClockDisplay(DateTime.Now);
         }
 
@@ -406,8 +418,8 @@ namespace DigitalClock
         public void ResetSizeToScreenDefault(Screen? targetScreen = null)
         {
             _hasUserResized = false;
-            SettingsManager.Current.Settings.Placement.Width = null;
-            SettingsManager.Current.Settings.Placement.Height = null;
+            _instanceSettings.Placement.Width = null;
+            _instanceSettings.Placement.Height = null;
             SettingsManager.Current.Save();
 
             var screen = targetScreen ?? GetCurrentScreen();
@@ -468,7 +480,7 @@ namespace DigitalClock
             WindowStartupLocation = WindowStartupLocation.Manual;
             SizeToContent = SizeToContent.Manual;
 
-            var placement = SettingsManager.Current.Settings.Placement;
+            var placement = _instanceSettings.Placement;
             bool hasSavedSize = placement.Width.HasValue && placement.Height.HasValue &&
                                 placement.Width.Value > 50 && placement.Height.Value > 30;
 
@@ -607,12 +619,12 @@ namespace DigitalClock
             }
 
             // Save new position
-            SettingsManager.Current.Settings.Placement.Left = Left;
-            SettingsManager.Current.Settings.Placement.Top = Top;
-            if (_hasUserResized || SettingsManager.Current.Settings.Placement.Width.HasValue)
+            _instanceSettings.Placement.Left = Left;
+            _instanceSettings.Placement.Top = Top;
+            if (_hasUserResized || _instanceSettings.Placement.Width.HasValue)
             {
-                SettingsManager.Current.Settings.Placement.Width = ActualWidth;
-                SettingsManager.Current.Settings.Placement.Height = ActualHeight;
+                _instanceSettings.Placement.Width = ActualWidth;
+                _instanceSettings.Placement.Height = ActualHeight;
             }
             SettingsManager.Current.Save();
 
@@ -728,10 +740,10 @@ namespace DigitalClock
                 UpdateMouseCursor(ResizeDirection.None);
 
                 // Persist new size and position
-                SettingsManager.Current.Settings.Placement.Left = Left;
-                SettingsManager.Current.Settings.Placement.Top = Top;
-                SettingsManager.Current.Settings.Placement.Width = ActualWidth;
-                SettingsManager.Current.Settings.Placement.Height = ActualHeight;
+                _instanceSettings.Placement.Left = Left;
+                _instanceSettings.Placement.Top = Top;
+                _instanceSettings.Placement.Width = ActualWidth;
+                _instanceSettings.Placement.Height = ActualHeight;
                 SettingsManager.Current.Save();
 
                 RefreshWindowBackdrop();
@@ -838,12 +850,12 @@ namespace DigitalClock
             if (!_effectiveSettings.Behavior.LockPosition && e.ButtonState == MouseButtonState.Pressed && !_isResizing)
             {
                 DragMove();
-                SettingsManager.Current.Settings.Placement.Left = Left;
-                SettingsManager.Current.Settings.Placement.Top = Top;
-                if (_hasUserResized || SettingsManager.Current.Settings.Placement.Width.HasValue)
+                _instanceSettings.Placement.Left = Left;
+                _instanceSettings.Placement.Top = Top;
+                if (_hasUserResized || _instanceSettings.Placement.Width.HasValue)
                 {
-                    SettingsManager.Current.Settings.Placement.Width = ActualWidth;
-                    SettingsManager.Current.Settings.Placement.Height = ActualHeight;
+                    _instanceSettings.Placement.Width = ActualWidth;
+                    _instanceSettings.Placement.Height = ActualHeight;
                 }
                 SettingsManager.Current.Save();
 
@@ -859,9 +871,10 @@ namespace DigitalClock
                 return;
             }
 
-            _activeSettingsWindow = new SettingsWindow(this);
+            _activeSettingsWindow = new SettingsWindow(this, _instanceSettings, _coordinator);
             _activeSettingsWindow.Closed += (s, e) => _activeSettingsWindow = null;
             _activeSettingsWindow.Show();
+            _activeSettingsWindow.Activate();
         }
 
         public void ToggleVisibility()
@@ -880,38 +893,88 @@ namespace DigitalClock
             }
         }
 
-        public void ExitApp()
+        public bool TryCloseSettingsForRemoval()
         {
+            if (_activeSettingsWindow != null && _activeSettingsWindow.IsLoaded)
+            {
+                return _activeSettingsWindow.HandleMainWindowClosing();
+            }
+            return true;
+        }
+
+        public void CloseFromInstanceAction(bool savePlacement)
+        {
+            _closingViaCoordinator = true;
+            _suppressSavePlacementOnClose = !savePlacement;
+            Close();
+        }
+
+        public bool PrepareForAppExit() => TryCloseSettingsForRemoval();
+
+        public void ForceCloseForAppExit()
+        {
+            _isAppExiting = true;
             Close();
         }
 
         private void Window_Closing(object sender, CancelEventArgs e)
         {
-            if (_activeSettingsWindow != null && _activeSettingsWindow.IsLoaded)
+            if (!_isAppExiting && !_closingViaCoordinator)
             {
-                bool canClose = _activeSettingsWindow.HandleMainWindowClosing();
-                if (!canClose)
+                if (!TryCloseSettingsForRemoval())
                 {
                     e.Cancel = true;
                     return;
                 }
+
+                if (!SettingsManager.Current.ShowTrayIcon && _coordinator.OpenWindows.Count <= 1)
+                {
+                    var choice = System.Windows.MessageBox.Show(
+                        this,
+                        "The notification area (tray) icon is currently disabled.\n\nClosing this last clock window will exit Digital Clock. Do you want to exit?",
+                        "Digital Clock",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+
+                    if (choice != MessageBoxResult.Yes)
+                    {
+                        e.Cancel = true;
+                        return;
+                    }
+
+                    _isAppExiting = true;
+                    Dispatcher.BeginInvoke(() => _coordinator.ExitAll(force: true));
+                }
+                else
+                {
+                    _instanceSettings.IsOpen = false;
+                }
             }
 
-            if (WindowState == WindowState.Normal)
+            if (!_suppressSavePlacementOnClose && WindowState == WindowState.Normal)
             {
-                SettingsManager.Current.Settings.Placement.Left = Left;
-                SettingsManager.Current.Settings.Placement.Top = Top;
+                _instanceSettings.Placement.Left = Left;
+                _instanceSettings.Placement.Top = Top;
 
-                if (_hasUserResized || SettingsManager.Current.Settings.Placement.Width.HasValue)
+                if (_hasUserResized || _instanceSettings.Placement.Width.HasValue)
                 {
-                    SettingsManager.Current.Settings.Placement.Width = ActualWidth;
-                    SettingsManager.Current.Settings.Placement.Height = ActualHeight;
+                    _instanceSettings.Placement.Width = ActualWidth;
+                    _instanceSettings.Placement.Height = ActualHeight;
                 }
 
                 SettingsManager.Current.Save();
             }
+            else if (!_isAppExiting && !_closingViaCoordinator && !_suppressSavePlacementOnClose)
+            {
+                SettingsManager.Current.Save();
+            }
 
-            _trayIconManager?.Dispose();
+            _timer.Stop();
+            if (_userPrefHandler != null)
+            {
+                SystemEvents.UserPreferenceChanged -= _userPrefHandler;
+                _userPrefHandler = null;
+            }
         }
 
         // Context Menu Event Handlers
@@ -919,34 +982,54 @@ namespace DigitalClock
 
         private void MenuAlwaysOnTop_Click(object sender, RoutedEventArgs e)
         {
-            _effectiveSettings.Behavior.AlwaysOnTop = MenuAlwaysOnTop.IsChecked;
-            SettingsManager.Current.Settings.Behavior.AlwaysOnTop = MenuAlwaysOnTop.IsChecked;
+            _instanceSettings.Behavior.AlwaysOnTop = MenuAlwaysOnTop.IsChecked;
             SettingsManager.Current.Save();
-            ApplySettings(_effectiveSettings);
+            ApplySettings(_instanceSettings);
+            _coordinator.RefreshTray();
         }
 
         private void MenuLockPosition_Click(object sender, RoutedEventArgs e)
         {
-            _effectiveSettings.Behavior.LockPosition = MenuLockPosition.IsChecked;
-            SettingsManager.Current.Settings.Behavior.LockPosition = MenuLockPosition.IsChecked;
+            _instanceSettings.Behavior.LockPosition = MenuLockPosition.IsChecked;
             SettingsManager.Current.Save();
-            ApplySettings(_effectiveSettings);
+            ApplySettings(_instanceSettings);
+            _coordinator.RefreshTray();
         }
 
         private void MenuClickThrough_Click(object sender, RoutedEventArgs e)
         {
-            _effectiveSettings.Behavior.ClickThrough = MenuClickThrough.IsChecked;
-            SettingsManager.Current.Settings.Behavior.ClickThrough = MenuClickThrough.IsChecked;
+            bool enabled = MenuClickThrough.IsChecked;
+            bool trayAutoEnabled = false;
+            if (enabled && !SettingsManager.Current.ShowTrayIcon)
+            {
+                SettingsManager.Current.ShowTrayIcon = true;
+                trayAutoEnabled = true;
+            }
+
+            _instanceSettings.Behavior.ClickThrough = enabled;
             SettingsManager.Current.Save();
-            ApplySettings(_effectiveSettings);
+            ApplySettings(_instanceSettings);
+            _coordinator.RefreshTray();
+
+            if (trayAutoEnabled)
+            {
+                var openHotkey = SettingsManager.Current.Config.OpenSettingsHotkey.FormatDisplay();
+                var toggleHotkey = SettingsManager.Current.Config.ToggleClickThroughHotkey.FormatDisplay();
+                System.Windows.MessageBox.Show(
+                    this,
+                    $"The notification area (tray) icon has been automatically enabled so you can still access settings while Click-Through Mode is active.\n\nGlobal shortcuts are also available:\n• {openHotkey} — Open Settings\n• {toggleHotkey} — Toggle Click-Through",
+                    "Click-Through Mode",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
         }
 
         private void MenuStartWithWindows_Click(object sender, RoutedEventArgs e)
         {
-            _effectiveSettings.Behavior.StartWithWindows = MenuStartWithWindows.IsChecked;
-            SettingsManager.Current.Settings.Behavior.StartWithWindows = MenuStartWithWindows.IsChecked;
+            _instanceSettings.Behavior.StartWithWindows = MenuStartWithWindows.IsChecked;
             SettingsManager.Current.Save();
-            ApplySettings(_effectiveSettings);
+            ApplySettings(_instanceSettings);
+            _coordinator.RefreshTray();
         }
 
         private void MenuSnapPrimary_Click(object sender, RoutedEventArgs e) => SnapTo(SnapPosition.Center, Screen.PrimaryScreen);
@@ -957,6 +1040,10 @@ namespace DigitalClock
         private void MenuSnapTopLeft_Click(object sender, RoutedEventArgs e) => SnapTo(SnapPosition.TopLeft);
         private void MenuSnapBottomLeft_Click(object sender, RoutedEventArgs e) => SnapTo(SnapPosition.BottomLeft);
 
-        private void MenuClose_Click(object sender, RoutedEventArgs e) => ExitApp();
+        private void MenuNewInstance_Click(object sender, RoutedEventArgs e) => _coordinator.CreateAndOpenNewInstance();
+        private void MenuDuplicateInstance_Click(object sender, RoutedEventArgs e) => _coordinator.DuplicateAndOpenInstance(_instanceSettings.Id);
+        private void MenuDeleteInstance_Click(object sender, RoutedEventArgs e) => _coordinator.DeleteInstance(_instanceSettings.Id);
+        private void MenuClose_Click(object sender, RoutedEventArgs e) => _coordinator.CloseOrHideInstance(_instanceSettings.Id);
+        private void MenuExitAll_Click(object sender, RoutedEventArgs e) => _coordinator.ExitAll();
     }
 }
